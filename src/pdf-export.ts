@@ -1,5 +1,6 @@
 import html2pdf from 'html2pdf.js';
 
+const LOG = '[growi-plugin-pdf-export]';
 const BUTTON_ID = 'growi-plugin-pdf-export-button';
 const STYLE_ID = 'growi-plugin-pdf-export-style';
 
@@ -12,7 +13,11 @@ const PAGE_CONTENT_SELECTORS = [
   '#page-content',
   '[data-testid="page-view"]',
   'main .wiki',
+  'main',
 ];
+
+let bodyObserver: MutationObserver | null = null;
+let active = false;
 
 const findPageContent = (): HTMLElement | null => {
   for (const selector of PAGE_CONTENT_SELECTORS) {
@@ -39,9 +44,11 @@ const setBusy = (button: HTMLButtonElement, busy: boolean): void => {
 const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
   const target = findPageContent();
   if (target == null) {
+    console.warn(`${LOG} page content not found. tried:`, PAGE_CONTENT_SELECTORS);
     alert('[PDF Export] ページ本文が見つかりませんでした。');
     return;
   }
+  console.info(`${LOG} exporting target:`, target);
 
   setBusy(button, true);
   try {
@@ -61,7 +68,7 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
       .from(target)
       .save();
   } catch (err) {
-    console.error('[growi-plugin-pdf-export] export failed:', err);
+    console.error(`${LOG} export failed:`, err);
     alert('[PDF Export] エクスポートに失敗しました。コンソールを確認してください。');
   } finally {
     setBusy(button, false);
@@ -74,30 +81,34 @@ const injectStyles = (): void => {
   style.id = STYLE_ID;
   style.textContent = `
     #${BUTTON_ID} {
-      position: fixed;
-      right: 20px;
-      bottom: 20px;
-      z-index: 2147483600;
-      padding: 10px 16px;
-      border: none;
-      border-radius: 999px;
-      background: #3a6df0;
-      color: #fff;
-      font-size: 14px;
-      font-weight: 600;
-      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
-      cursor: pointer;
+      position: fixed !important;
+      right: 20px !important;
+      bottom: 20px !important;
+      z-index: 2147483647 !important;
+      padding: 10px 16px !important;
+      border: none !important;
+      border-radius: 999px !important;
+      background: #3a6df0 !important;
+      color: #fff !important;
+      font-size: 14px !important;
+      font-weight: 600 !important;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18) !important;
+      cursor: pointer !important;
+      display: inline-block !important;
+      visibility: visible !important;
+      opacity: 1 !important;
+      pointer-events: auto !important;
       transition: transform 0.1s ease, box-shadow 0.1s ease;
     }
     #${BUTTON_ID}:hover:not(:disabled) {
       transform: translateY(-1px);
-      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.22) !important;
     }
     #${BUTTON_ID}:disabled {
-      cursor: progress;
+      cursor: progress !important;
     }
   `;
-  document.head.appendChild(style);
+  (document.head ?? document.documentElement).appendChild(style);
 };
 
 const createButton = (): HTMLButtonElement => {
@@ -112,14 +123,58 @@ const createButton = (): HTMLButtonElement => {
   return button;
 };
 
-export const mountPdfExportButton = (): void => {
+const ensureButton = (): void => {
+  if (!active) return;
   if (document.getElementById(BUTTON_ID) != null) return;
+  if (document.body == null) return;
   injectStyles();
-  const button = createButton();
-  document.body.appendChild(button);
+  document.body.appendChild(createButton());
+  console.info(`${LOG} button mounted`);
+};
+
+const startBodyObserver = (): void => {
+  if (bodyObserver != null) return;
+  if (document.body == null) return;
+  // GROWI は SPA で再描画が走るためボタンが取り除かれる可能性がある。
+  // body の子要素変化を監視し、消えていたら再装着する。
+  bodyObserver = new MutationObserver(() => {
+    ensureButton();
+  });
+  bodyObserver.observe(document.body, { childList: true });
+};
+
+const waitForBody = (cb: () => void): void => {
+  if (document.body != null) {
+    cb();
+    return;
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', cb, { once: true });
+    return;
+  }
+  // body がまだ無いがロード中でもない、レアケース
+  const id = window.setInterval(() => {
+    if (document.body != null) {
+      window.clearInterval(id);
+      cb();
+    }
+  }, 50);
+};
+
+export const mountPdfExportButton = (): void => {
+  active = true;
+  console.info(`${LOG} activate (readyState=${document.readyState})`);
+  waitForBody(() => {
+    ensureButton();
+    startBodyObserver();
+  });
 };
 
 export const unmountPdfExportButton = (): void => {
+  active = false;
+  bodyObserver?.disconnect();
+  bodyObserver = null;
   document.getElementById(BUTTON_ID)?.remove();
   document.getElementById(STYLE_ID)?.remove();
+  console.info(`${LOG} deactivate`);
 };
