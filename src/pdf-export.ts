@@ -124,62 +124,86 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
       },
     });
 
-    // 2. PDF を構築 (ページごとに背景塗り → 画像スライス配置)
-    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
-    const pageWidthMm = pdf.internal.pageSize.getWidth();
-    const pageHeightMm = pdf.internal.pageSize.getHeight();
+    // 2. PDF を構築: A4 幅 × 必要な縦の長さで「1 ページ完結」させる。
+    //    こうすることでページ境界による見切れがなくなる。
+    const pageWidthMm = 210; // A4 幅
+    const pageHeightMm = (canvas.height / canvas.width) * pageWidthMm;
 
-    const pxPerMm = canvas.width / pageWidthMm;
-    const pageHeightPx = Math.floor(pageHeightMm * pxPerMm);
-    const numPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
+    // PDF 仕様 (および多くのビューア) の安全側上限の目安: 5080mm (=200in)。
+    // それを超える場合のみ複数ページに分割する。
+    const SINGLE_PAGE_MAX_MM = 5080;
+
+    const pdf = new jsPDF({
+      unit: 'mm',
+      format: [pageWidthMm, Math.min(pageHeightMm, SINGLE_PAGE_MAX_MM)],
+      // 縦長/横長は実寸から自動。orientation は明示しない (jsPDF が
+      // 値を勝手に入れ替えて縦横を逆転させるのを避けるため)
+    });
 
     console.warn(
-      `${LOG} canvas=${canvas.width}x${canvas.height} pageHeightPx=${pageHeightPx} numPages=${numPages}`,
+      `${LOG} canvas=${canvas.width}x${canvas.height} pageMm=${pageWidthMm}x${pageHeightMm.toFixed(1)}`,
     );
 
-    for (let i = 0; i < numPages; i++) {
-      if (i > 0) pdf.addPage();
-
-      // ページ全面を背景色で塗る (テーマ追従)
+    if (pageHeightMm <= SINGLE_PAGE_MAX_MM) {
+      // 1 ページに丸ごと収める
       pdf.setFillColor(rgb.r, rgb.g, rgb.b);
       pdf.rect(0, 0, pageWidthMm, pageHeightMm, 'F');
-
-      // このページに対応するスライスをオフスクリーンキャンバスに切り出す
-      const remaining = canvas.height - i * pageHeightPx;
-      const sliceHeightPx = Math.min(pageHeightPx, remaining);
-      const sliceCanvas = document.createElement('canvas');
-      sliceCanvas.width = canvas.width;
-      sliceCanvas.height = sliceHeightPx;
-      const ctx = sliceCanvas.getContext('2d');
-      if (ctx == null) throw new Error('2d context unavailable');
-      // スライスにも背景色を塗ってから画像を描く (画像未到達領域も背景色にする)
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
-      ctx.drawImage(
-        canvas,
-        0,
-        i * pageHeightPx,
-        canvas.width,
-        sliceHeightPx,
-        0,
-        0,
-        canvas.width,
-        sliceHeightPx,
-      );
-
-      const sliceHeightMm = (sliceHeightPx / pxPerMm);
       pdf.addImage(
-        sliceCanvas.toDataURL('image/png'),
+        canvas.toDataURL('image/png'),
         'PNG',
         0,
         0,
         pageWidthMm,
-        sliceHeightMm,
+        pageHeightMm,
       );
+      console.warn(`${LOG} saved as single page (${pageHeightMm.toFixed(1)}mm tall)`);
+    } else {
+      // 上限を超える場合のみ分割 (各ページの寸法もカスタムで隙間を作らない)
+      const pxPerMm = canvas.width / pageWidthMm;
+      const sliceMaxPx = Math.floor(SINGLE_PAGE_MAX_MM * pxPerMm);
+      const numPages = Math.ceil(canvas.height / sliceMaxPx);
+      console.warn(`${LOG} content exceeds ${SINGLE_PAGE_MAX_MM}mm; splitting into ${numPages} page(s)`);
+
+      // 1 ページ目は jsPDF 初期化時に作成済み。i=0 ではそのまま使う。
+      for (let i = 0; i < numPages; i++) {
+        const sliceHeightPx = Math.min(sliceMaxPx, canvas.height - i * sliceMaxPx);
+        const sliceHeightMm = sliceHeightPx / pxPerMm;
+        if (i > 0) pdf.addPage([pageWidthMm, sliceHeightMm], 'portrait');
+
+        pdf.setFillColor(rgb.r, rgb.g, rgb.b);
+        pdf.rect(0, 0, pageWidthMm, sliceHeightMm, 'F');
+
+        const sliceCanvas = document.createElement('canvas');
+        sliceCanvas.width = canvas.width;
+        sliceCanvas.height = sliceHeightPx;
+        const ctx = sliceCanvas.getContext('2d');
+        if (ctx == null) throw new Error('2d context unavailable');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+        ctx.drawImage(
+          canvas,
+          0,
+          i * sliceMaxPx,
+          canvas.width,
+          sliceHeightPx,
+          0,
+          0,
+          canvas.width,
+          sliceHeightPx,
+        );
+
+        pdf.addImage(
+          sliceCanvas.toDataURL('image/png'),
+          'PNG',
+          0,
+          0,
+          pageWidthMm,
+          sliceHeightMm,
+        );
+      }
     }
 
     pdf.save(buildFileName());
-    console.warn(`${LOG} saved ${numPages} page(s)`);
   } catch (err) {
     console.error(`${LOG} export failed:`, err);
     alert('[PDF Export] エクスポートに失敗しました。コンソールを確認してください。');
