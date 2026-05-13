@@ -69,7 +69,8 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
   const backgroundColor = resolveEffectiveBackground(target);
   // 親方向で最初に見つかった text 色を継承用に取得 (ダークテーマ時の文字色)
   const color = getComputedStyle(target).color || getComputedStyle(document.body).color;
-  console.info(`${LOG} exporting target:`, target, 'bg:', backgroundColor, 'fg:', color);
+  // console.warn なので Default filter でも確実に出る
+  console.warn(`${LOG} v2 exporting target:`, target, 'bg:', backgroundColor, 'fg:', color);
 
   // onclone 内で確実に対象要素を特定するためのマーカー
   target.setAttribute(CLONE_MARKER_ATTR, '1');
@@ -90,6 +91,7 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
           // クローンされた DOM 側で背景色・文字色・padding を強制適用
           // → PDF 全体が GROWI のテーマと同じ見た目になる
           onclone: (clonedDoc: Document) => {
+            console.warn(`${LOG} onclone fired. applying bg=${backgroundColor} fg=${color}`);
             const root = clonedDoc.documentElement;
             const body = clonedDoc.body;
             if (root != null) {
@@ -108,6 +110,9 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
               clonedTarget.style.color = color;
               clonedTarget.style.padding = '24px';
               clonedTarget.style.boxSizing = 'border-box';
+              console.warn(`${LOG} cloned target styled`, clonedTarget);
+            } else {
+              console.warn(`${LOG} cloned target NOT found in clonedDoc`);
             }
           },
         },
