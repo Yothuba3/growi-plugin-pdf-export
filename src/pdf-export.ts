@@ -27,6 +27,22 @@ const findPageContent = (): HTMLElement | null => {
   return null;
 };
 
+// 対象要素から親方向にたどって、最初に出てくる不透明な背景色を返す。
+// 見つからなければ <body> の背景色、それも無ければ白を返す。
+const resolveEffectiveBackground = (el: HTMLElement): string => {
+  const isTransparent = (c: string): boolean =>
+    c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
+
+  let cur: HTMLElement | null = el;
+  while (cur != null) {
+    const bg = getComputedStyle(cur).backgroundColor;
+    if (!isTransparent(bg)) return bg;
+    cur = cur.parentElement;
+  }
+  const bodyBg = getComputedStyle(document.body).backgroundColor;
+  return isTransparent(bodyBg) ? '#ffffff' : bodyBg;
+};
+
 const buildFileName = (): string => {
   const title = document.title?.trim() || 'growi-page';
   const safe = title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 120);
@@ -41,6 +57,8 @@ const setBusy = (button: HTMLButtonElement, busy: boolean): void => {
   button.style.cursor = busy ? 'progress' : 'pointer';
 };
 
+const CLONE_MARKER_ATTR = 'data-growi-plugin-pdf-export-target';
+
 const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
   const target = findPageContent();
   if (target == null) {
@@ -48,19 +66,50 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
     alert('[PDF Export] ページ本文が見つかりませんでした。');
     return;
   }
-  console.info(`${LOG} exporting target:`, target);
+  const backgroundColor = resolveEffectiveBackground(target);
+  // 親方向で最初に見つかった text 色を継承用に取得 (ダークテーマ時の文字色)
+  const color = getComputedStyle(target).color || getComputedStyle(document.body).color;
+  console.info(`${LOG} exporting target:`, target, 'bg:', backgroundColor, 'fg:', color);
+
+  // onclone 内で確実に対象要素を特定するためのマーカー
+  target.setAttribute(CLONE_MARKER_ATTR, '1');
 
   setBusy(button, true);
   try {
     await html2pdf()
       .set({
-        margin: [10, 10, 10, 10],
+        // 余白は html2canvas 側 (clone への padding) で確保するため jsPDF 側は 0
+        margin: 0,
         filename: buildFileName(),
-        image: { type: 'jpeg', quality: 0.95 },
+        // 単色塗り潰しに強い PNG を使用
+        image: { type: 'png', quality: 1 },
         html2canvas: {
           scale: 2,
           useCORS: true,
-          backgroundColor: '#ffffff',
+          backgroundColor,
+          // クローンされた DOM 側で背景色・文字色・padding を強制適用
+          // → PDF 全体が GROWI のテーマと同じ見た目になる
+          onclone: (clonedDoc: Document) => {
+            const root = clonedDoc.documentElement;
+            const body = clonedDoc.body;
+            if (root != null) {
+              root.style.background = backgroundColor;
+              root.style.color = color;
+            }
+            if (body != null) {
+              body.style.background = backgroundColor;
+              body.style.color = color;
+            }
+            const clonedTarget = clonedDoc.querySelector<HTMLElement>(
+              `[${CLONE_MARKER_ATTR}]`,
+            );
+            if (clonedTarget != null) {
+              clonedTarget.style.background = backgroundColor;
+              clonedTarget.style.color = color;
+              clonedTarget.style.padding = '24px';
+              clonedTarget.style.boxSizing = 'border-box';
+            }
+          },
         },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
         pagebreak: { mode: ['css', 'legacy'] },
@@ -71,6 +120,7 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
     console.error(`${LOG} export failed:`, err);
     alert('[PDF Export] エクスポートに失敗しました。コンソールを確認してください。');
   } finally {
+    target.removeAttribute(CLONE_MARKER_ATTR);
     setBusy(button, false);
   }
 };
