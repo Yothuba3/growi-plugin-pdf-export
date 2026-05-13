@@ -1,8 +1,10 @@
-import html2pdf from 'html2pdf.js';
+import html2canvas from 'html2canvas';
+import { jsPDF } from 'jspdf';
 
 const LOG = '[growi-plugin-pdf-export]';
 const BUTTON_ID = 'growi-plugin-pdf-export-button';
 const STYLE_ID = 'growi-plugin-pdf-export-style';
+const CLONE_MARKER_ATTR = 'data-growi-plugin-pdf-export-target';
 
 // GROWI のページ本文を含む候補セレクタ。バージョン差異を吸収するため複数試行する。
 const PAGE_CONTENT_SELECTORS = [
@@ -27,12 +29,11 @@ const findPageContent = (): HTMLElement | null => {
   return null;
 };
 
-// 対象要素から親方向にたどって、最初に出てくる不透明な背景色を返す。
-// 見つからなければ <body> の背景色、それも無ければ白を返す。
-const resolveEffectiveBackground = (el: HTMLElement): string => {
-  const isTransparent = (c: string): boolean =>
-    c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
+const isTransparent = (c: string): boolean =>
+  c === '' || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
 
+// 対象要素から親方向にたどって、最初に出てくる不透明な背景色を返す。
+const resolveEffectiveBackground = (el: HTMLElement): string => {
   let cur: HTMLElement | null = el;
   while (cur != null) {
     const bg = getComputedStyle(cur).backgroundColor;
@@ -41,6 +42,29 @@ const resolveEffectiveBackground = (el: HTMLElement): string => {
   }
   const bodyBg = getComputedStyle(document.body).backgroundColor;
   return isTransparent(bodyBg) ? '#ffffff' : bodyBg;
+};
+
+const parseRgb = (color: string): { r: number; g: number; b: number } => {
+  const m = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+  if (m != null) {
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) };
+  }
+  // 短縮の hex などのフォールバック
+  if (color.startsWith('#') && (color.length === 7 || color.length === 4)) {
+    if (color.length === 4) {
+      return {
+        r: parseInt(color[1] + color[1], 16),
+        g: parseInt(color[2] + color[2], 16),
+        b: parseInt(color[3] + color[3], 16),
+      };
+    }
+    return {
+      r: parseInt(color.slice(1, 3), 16),
+      g: parseInt(color.slice(3, 5), 16),
+      b: parseInt(color.slice(5, 7), 16),
+    };
+  }
+  return { r: 255, g: 255, b: 255 };
 };
 
 const buildFileName = (): string => {
@@ -57,8 +81,6 @@ const setBusy = (button: HTMLButtonElement, busy: boolean): void => {
   button.style.cursor = busy ? 'progress' : 'pointer';
 };
 
-const CLONE_MARKER_ATTR = 'data-growi-plugin-pdf-export-target';
-
 const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
   const target = findPageContent();
   if (target == null) {
@@ -66,61 +88,98 @@ const exportPdf = async (button: HTMLButtonElement): Promise<void> => {
     alert('[PDF Export] ページ本文が見つかりませんでした。');
     return;
   }
-  const backgroundColor = resolveEffectiveBackground(target);
-  // 親方向で最初に見つかった text 色を継承用に取得 (ダークテーマ時の文字色)
-  const color = getComputedStyle(target).color || getComputedStyle(document.body).color;
-  // console.warn なので Default filter でも確実に出る
-  console.warn(`${LOG} v2 exporting target:`, target, 'bg:', backgroundColor, 'fg:', color);
+  const bg = resolveEffectiveBackground(target);
+  const fg = getComputedStyle(target).color || getComputedStyle(document.body).color;
+  const rgb = parseRgb(bg);
+  console.warn(`${LOG} v3 exporting target:`, target, 'bg:', bg, 'fg:', fg);
 
-  // onclone 内で確実に対象要素を特定するためのマーカー
   target.setAttribute(CLONE_MARKER_ATTR, '1');
-
   setBusy(button, true);
   try {
-    await html2pdf()
-      .set({
-        // 余白は html2canvas 側 (clone への padding) で確保するため jsPDF 側は 0
-        margin: 0,
-        filename: buildFileName(),
-        // 単色塗り潰しに強い PNG を使用
-        image: { type: 'png', quality: 1 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          backgroundColor,
-          // クローンされた DOM 側で背景色・文字色・padding を強制適用
-          // → PDF 全体が GROWI のテーマと同じ見た目になる
-          onclone: (clonedDoc: Document) => {
-            console.warn(`${LOG} onclone fired. applying bg=${backgroundColor} fg=${color}`);
-            const root = clonedDoc.documentElement;
-            const body = clonedDoc.body;
-            if (root != null) {
-              root.style.background = backgroundColor;
-              root.style.color = color;
-            }
-            if (body != null) {
-              body.style.background = backgroundColor;
-              body.style.color = color;
-            }
-            const clonedTarget = clonedDoc.querySelector<HTMLElement>(
-              `[${CLONE_MARKER_ATTR}]`,
-            );
-            if (clonedTarget != null) {
-              clonedTarget.style.background = backgroundColor;
-              clonedTarget.style.color = color;
-              clonedTarget.style.padding = '24px';
-              clonedTarget.style.boxSizing = 'border-box';
-              console.warn(`${LOG} cloned target styled`, clonedTarget);
-            } else {
-              console.warn(`${LOG} cloned target NOT found in clonedDoc`);
-            }
-          },
-        },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        pagebreak: { mode: ['css', 'legacy'] },
-      })
-      .from(target)
-      .save();
+    // 1. キャプチャ
+    const canvas = await html2canvas(target, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: bg,
+      onclone: (clonedDoc) => {
+        const root = clonedDoc.documentElement;
+        const body = clonedDoc.body;
+        if (root != null) {
+          root.style.background = bg;
+          root.style.color = fg;
+        }
+        if (body != null) {
+          body.style.background = bg;
+          body.style.color = fg;
+        }
+        const clonedTarget = clonedDoc.querySelector<HTMLElement>(
+          `[${CLONE_MARKER_ATTR}]`,
+        );
+        if (clonedTarget != null) {
+          clonedTarget.style.background = bg;
+          clonedTarget.style.color = fg;
+          clonedTarget.style.padding = '24px';
+          clonedTarget.style.boxSizing = 'border-box';
+        }
+      },
+    });
+
+    // 2. PDF を構築 (ページごとに背景塗り → 画像スライス配置)
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+    const pageWidthMm = pdf.internal.pageSize.getWidth();
+    const pageHeightMm = pdf.internal.pageSize.getHeight();
+
+    const pxPerMm = canvas.width / pageWidthMm;
+    const pageHeightPx = Math.floor(pageHeightMm * pxPerMm);
+    const numPages = Math.max(1, Math.ceil(canvas.height / pageHeightPx));
+
+    console.warn(
+      `${LOG} canvas=${canvas.width}x${canvas.height} pageHeightPx=${pageHeightPx} numPages=${numPages}`,
+    );
+
+    for (let i = 0; i < numPages; i++) {
+      if (i > 0) pdf.addPage();
+
+      // ページ全面を背景色で塗る (テーマ追従)
+      pdf.setFillColor(rgb.r, rgb.g, rgb.b);
+      pdf.rect(0, 0, pageWidthMm, pageHeightMm, 'F');
+
+      // このページに対応するスライスをオフスクリーンキャンバスに切り出す
+      const remaining = canvas.height - i * pageHeightPx;
+      const sliceHeightPx = Math.min(pageHeightPx, remaining);
+      const sliceCanvas = document.createElement('canvas');
+      sliceCanvas.width = canvas.width;
+      sliceCanvas.height = sliceHeightPx;
+      const ctx = sliceCanvas.getContext('2d');
+      if (ctx == null) throw new Error('2d context unavailable');
+      // スライスにも背景色を塗ってから画像を描く (画像未到達領域も背景色にする)
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, sliceCanvas.width, sliceCanvas.height);
+      ctx.drawImage(
+        canvas,
+        0,
+        i * pageHeightPx,
+        canvas.width,
+        sliceHeightPx,
+        0,
+        0,
+        canvas.width,
+        sliceHeightPx,
+      );
+
+      const sliceHeightMm = (sliceHeightPx / pxPerMm);
+      pdf.addImage(
+        sliceCanvas.toDataURL('image/png'),
+        'PNG',
+        0,
+        0,
+        pageWidthMm,
+        sliceHeightMm,
+      );
+    }
+
+    pdf.save(buildFileName());
+    console.warn(`${LOG} saved ${numPages} page(s)`);
   } catch (err) {
     console.error(`${LOG} export failed:`, err);
     alert('[PDF Export] エクスポートに失敗しました。コンソールを確認してください。');
@@ -190,8 +249,6 @@ const ensureButton = (): void => {
 const startBodyObserver = (): void => {
   if (bodyObserver != null) return;
   if (document.body == null) return;
-  // GROWI は SPA で再描画が走るためボタンが取り除かれる可能性がある。
-  // body の子要素変化を監視し、消えていたら再装着する。
   bodyObserver = new MutationObserver(() => {
     ensureButton();
   });
@@ -207,7 +264,6 @@ const waitForBody = (cb: () => void): void => {
     document.addEventListener('DOMContentLoaded', cb, { once: true });
     return;
   }
-  // body がまだ無いがロード中でもない、レアケース
   const id = window.setInterval(() => {
     if (document.body != null) {
       window.clearInterval(id);
