@@ -1,0 +1,36 @@
+{
+  "_html2canvas-0_jPWucb.js": {
+    "file": "chunks/html2canvas-0_jPWucb.js",
+    "name": "html2canvas",
+    "isDynamicEntry": true,
+    "imports": [
+      "client-entry.tsx"
+    ]
+  },
+  "client-entry.tsx": {
+    "file": "client-entry.js",
+    "name": "client-entry",
+    "src": "client-entry.tsx",
+    "isEntry": true,
+    "dynamicImports": [
+      "_html2canvas-0_jPWucb.js",
+      "node_modules/dompurify/dist/purify.es.mjs",
+      "node_modules/canvg/lib/index.es.js"
+    ]
+  },
+  "node_modules/canvg/lib/index.es.js": {
+    "file": "chunks/index.es-Dx1dxm6u.js",
+    "name": "index.es",
+    "src": "node_modules/canvg/lib/index.es.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "client-entry.tsx"
+    ]
+  },
+  "node_modules/dompurify/dist/purify.es.mjs": {
+    "file": "chunks/purify.es-CLGrRn1w.js",
+    "name": "purify.es",
+    "src": "node_modules/dompurify/dist/purify.es.mjs",
+    "isDynamicEntry": true
+  }
+}

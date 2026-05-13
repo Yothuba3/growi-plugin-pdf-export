@@ -1,6 +1,11 @@
 node_modules/
 *.log
 .DS_Store
-.vite/
+/.vite/
+node_modules/.vite/
 .idea/
 .vscode/
+
+# Keep dist/.vite/manifest.json (GROWI reads it to locate client-entry.js)
+!dist/.vite/
+!dist/.vite/**
